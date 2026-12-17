@@ -3,6 +3,37 @@ import streamlit as st
 import pandas as pd
 import folium
 from streamlit_folium import st_folium
+import requests
+
+
+@st.cache_data
+def get_road_points(start_point, end_point):
+    # start_point and end_point are [lat, lon]
+    url = (
+        "https://router.project-osrm.org/route/v1/driving/"
+        f"{start_point[1]},{start_point[0]};{end_point[1]},{end_point[0]}"
+    )
+
+    try:
+        response = requests.get(
+            url,
+            params={"overview": "full", "geometries": "geojson"},
+            timeout=10
+        )
+        data = response.json()
+        coordinates = data["routes"][0]["geometry"]["coordinates"]
+
+        # orms need lat, lon so we swap it 
+        result =[]
+        for lon , lat in coordinates :
+            result.append([lat,lon])
+        return result
+        
+       
+
+    except Exception:
+        # if orms not working draw straight line 
+        return [start_point, end_point]
 
 # Connect ui with ucs
 from UCS import find_all_routes
@@ -174,8 +205,15 @@ if (
                 # Draw the route on the map
                 if len(route_points) > 1:
 
+                    # get the real road for each part of the trip
+                    road_points = []
+
+                    for k in range(len(route_points) - 1):
+                        leg = get_road_points(route_points[k], route_points[k + 1])
+                        road_points.extend(leg)
+
                     folium.PolyLine(
-                        route_points,
+                        road_points,
                         color=route_colors[i % len(route_colors)],
                         weight=4,
                         opacity=0.8
