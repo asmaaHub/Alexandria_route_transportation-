@@ -1,37 +1,78 @@
-
-import pandas as pd
+import math
 import heapq
+import pandas as pd
+
+# Same as UCS.py, with two changes:
+#   1. The "lines" sheet: a bus or microbus line with its stops.
+#      You can ride between any two stops of the same line for the line's fare.
+#   2. Taxi from any area to any area in one ride, with a fare from a formula.
+
+# Taxi fare = TAXI_BASE + TAXI_PER_KM * km, rounded to the nearest 5 EGP.
+# The two numbers come from the team's taxi rows in the "fares" sheet.
+TAXI_BASE = 46
+TAXI_PER_KM = 4.6
+
 areas_data = pd.read_excel("alexandria_new_data 1.xlsx", sheet_name="areas")
 fares_data = pd.read_excel("alexandria_new_data 1.xlsx", sheet_name="fares")
+lines_data = pd.read_excel("alexandria_new_data 1.xlsx", sheet_name="lines")
 
 
-def build_graph(areas, fares):
+def taxi_fare(area1, area2):
+    # The sheet has a distance only for the trips written in it, but a taxi can go
+    # between any two areas, so the distance is worked out from lat and lon:
+    # 1 degree of lat is about 111 km, 1 degree of lon in Alexandria is about 95 km.
+    # Times 1.3 because roads are not straight lines.
+    row1 = areas_data[areas_data["area"] == area1].iloc[0]
+    row2 = areas_data[areas_data["area"] == area2].iloc[0]
+
+    km = math.hypot((row2["lat"] - row1["lat"]) * 111, (row2["lon"] - row1["lon"]) * 95) * 1.3
+
+    fare = TAXI_BASE + TAXI_PER_KM * km
+    return 5 * round(fare / 5)
+
+
+def add_edge(graph, start, end, fare, mode):
+    # Add the trip in both directions (skip it if it is already there)
+    for a, b in [(start, end), (end, start)]:
+        edge = (b, float(fare), mode)
+        if edge not in graph[a]:
+            graph[a].append(edge)
+
+
+def build_graph(areas, fares, lines):
     graph = {}
 
     for area in areas:
         graph[area] = []
 
+    # 1) Trips from the "fares" sheet. Taxi rows are skipped, taxi is added in step 3.
     for index, row in fares.iterrows():
-        start = row["from"]
-        end = row["to"]
-        mode = row["mode"]
-        fare = row["fare"]
+        mode = str(row["mode"]).strip().lower()
 
-        graph[start].append(
-            (end, float(fare), str(mode).strip().lower())
-        )
+        if mode != "taxi":
+            add_edge(graph, row["from"], row["to"], row["fare"], mode)
 
-        # Add reverse direction
-        if (start, float(fare), str(mode).strip().lower()) not in graph[end]:
-            graph[end].append(
-                (start, float(fare), str(mode).strip().lower())
-            )
+    # 2) Lines: every two stops on the same line are connected with the line's fare
+    for index, row in lines.iterrows():
+        mode = str(row["mode"]).strip().lower()
+
+        # "A, B, C" -> ["A", "B", "C"]
+        stops = [stop.strip() for stop in row["stops"].split(",")]
+
+        for i in range(len(stops)):
+            for j in range(i + 1, len(stops)):
+                add_edge(graph, stops[i], stops[j], row["fare"], mode)
+
+    # 3) Taxi between every two areas
+    for i in range(len(areas)):
+        for j in range(i + 1, len(areas)):
+            add_edge(graph, areas[i], areas[j], taxi_fare(areas[i], areas[j]), "taxi")
 
     return graph
 
 
 areas_name = areas_data["area"].tolist()
-graph = build_graph(areas_name, fares_data)
+graph = build_graph(areas_name, fares_data, lines_data)
 
 
 def ucs(graph, start, goal, mode_filter=None):
@@ -138,17 +179,3 @@ def find_all_routes(start, goal):
 
     return results
 
-
-
-# Test the UCS code
-#start = "Abu Qir"
-#goal = "Al Asafra"
-
-#results = find_all_routes(start, goal)
-
-#for result in results:
-    print("\n", result["option"])
-    print("Path:", result["path"])
-    print("Modes:", result["modes"])
-    print("Fares:", result["fares"])
-    print("Total Cost:", result["cost"])
