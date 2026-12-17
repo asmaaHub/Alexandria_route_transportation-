@@ -37,7 +37,7 @@ def get_road_points(start_point, end_point):
         return [start_point, end_point]
 
 # Connect ui with ucs
-from UCS_lines import find_all_routes
+from UCS import find_all_routes
 
 
 # set page settings
