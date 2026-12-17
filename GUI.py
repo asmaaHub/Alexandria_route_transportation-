@@ -1,15 +1,17 @@
 
-
-import streamlit as st
 import pandas as pd
 import folium
-from streamlit_folium import st_folium
 import requests
+import streamlit as st
+from streamlit_folium import st_folium
+
+from UCS import find_all_routes
 
 
+# get road points
 @st.cache_data
 def get_road_points(start_point, end_point):
-    # start_point and end_point are [lat, lon]
+
     url = (
         "https://router.project-osrm.org/route/v1/driving/"
         f"{start_point[1]},{start_point[0]};{end_point[1]},{end_point[0]}"
@@ -21,23 +23,23 @@ def get_road_points(start_point, end_point):
             params={"overview": "full", "geometries": "geojson"},
             timeout=10
         )
+
+        response.raise_for_status()
+
         data = response.json()
         coordinates = data["routes"][0]["geometry"]["coordinates"]
 
-        # orms need lat, lon so we swap it 
-        result =[]
-        for lon , lat in coordinates :
-            result.append([lat,lon])
+        # change coordinates to lat, lon
+        result = []
+
+        for lon, lat in coordinates:
+            result.append([lat, lon])
+
         return result
-        
-       
 
     except Exception:
-        # if orms not working draw straight line 
+        # draw a straight line if OSRM is not working
         return [start_point, end_point]
-
-# Connect ui with ucs
-from UCS import find_all_routes
 
 
 # set page settings
@@ -46,21 +48,33 @@ st.set_page_config(
     layout="wide"
 )
 
-# Main title
+
+# main title
 st.title("Alexandria Transportation Route Finder")
-st.write("Find the cheapest transportation route between two areas in Alexandria.")
+
+st.write(
+    "Find and compare transportation routes between two areas in Alexandria."
+)
 
 
-# read data from Excell
+# read data from Excel
 try:
-    areas_data = pd.read_excel("alexandria_new_data 1.xlsx", sheet_name="areas")
-    fares_data = pd.read_excel("alexandria_new_data 1.xlsx", sheet_name="fares")
+    areas_data = pd.read_excel(
+        "alexandria_data_taxi_formula.xlsx",
+        sheet_name="areas"
+    )
+
+    fares_data = pd.read_excel(
+        "alexandria_data_taxi_formula.xlsx",
+        sheet_name="fares"
+    )
+
 except Exception as e:
     st.error(f"Error reading Excel file: {e}")
     st.stop()
 
 
-# check if columns are correct
+# check columns
 if not all(col in areas_data.columns for col in ["area", "lat", "lon"]):
     st.error("Areas sheet must contain: area, lat, lon")
     st.stop()
@@ -71,28 +85,45 @@ if not all(col in fares_data.columns for col in ["from", "to", "mode", "fare"]):
 
 
 # get all areas
-areas = areas_data["area"].dropna().unique().tolist()
+areas = sorted(
+    areas_data["area"]
+    .dropna()
+    .astype(str)
+    .str.strip()
+    .unique()
+    .tolist()
+)
 
-# choose starting point and destination
+if len(areas) < 2:
+    st.error("At least two areas are required.")
+    st.stop()
+
+
+# choose starting area and destination
 col1, col2 = st.columns(2)
 
 with col1:
     start = st.selectbox("Choose Starting Area", areas)
 
 with col2:
-    destination = st.selectbox("Choose Destination", areas)
+    destination = st.selectbox(
+        "Choose Destination",
+        areas,
+        index=1
+    )
 
 
-# find the cheapest route
+# find routes
 if st.button("Find Cheapest Route"):
 
     if start == destination:
         st.warning("Please choose two different areas.")
+        st.session_state.pop("results", None)
 
     else:
-        with st.spinner("Finding the best route..."):
+        with st.spinner("Finding the best routes..."):
 
-            # get routes from ucs
+            # get results from UCS
             results = find_all_routes(start, destination)
 
             # save results
@@ -101,7 +132,7 @@ if st.button("Find Cheapest Route"):
             st.session_state["destination"] = destination
 
 
-# show the results
+# show results
 if (
     "results" in st.session_state
     and st.session_state["start"] == start
@@ -120,22 +151,25 @@ if (
 
         st.subheader("Cheapest Route")
 
-        # display route details
+        # show route details
         st.write("**Path:**", " → ".join(cheapest["path"]))
-        st.write("**Transportation:**", " → ".join(cheapest["modes"]))
-        st.write("**Fares:**", cheapest["fares"])
 
-        # show total cost
+        st.write(
+            "**Transportation:**",
+            " → ".join(cheapest["modes"])
+        )
+
+        st.write("**Fares (EGP):**", cheapest["fares"])
+
         st.success(f"Total Cost: {cheapest['cost']} EGP")
 
     else:
         st.warning("No route is available between these areas.")
 
 
-    # compare all transportation options
+    # compare transportation options
     st.subheader("Compare Transportation Options")
 
-    # Prepare comparison table
     table_data = []
 
     for result in results:
@@ -158,97 +192,128 @@ if (
                 "Total Cost (EGP)": "-"
             })
 
+    # create comparison table
     comparison_table = pd.DataFrame(table_data)
 
-    st.dataframe(comparison_table, use_container_width=True)
+    st.dataframe(
+        comparison_table,
+        use_container_width=True,
+        hide_index=True
+    )
 
 
     # create the map
-    st.subheader("Routes Map")
+    available_results = [
+        result for result in results
+        if result["cost"] is not None
+    ]
 
-    # set route colors
-    route_colors = ["blue", "green", "red", "orange"]
+    if available_results:
 
-    # get the map center
-    center_lat = areas_data["lat"].mean()
-    center_lon = areas_data["lon"].mean()
+        st.subheader("Routes Map")
 
-    route_map = folium.Map(
-        location=[center_lat, center_lon],
-        zoom_start=12
-    )
+        # get route colors
+        route_colors = ["blue", "green", "red", "orange"]
 
-    # draw each route
-    for i, result in enumerate(results):
+        # get map center
+        center_lat = areas_data["lat"].mean()
+        center_lon = areas_data["lon"].mean()
 
-        if result["path"] is not None:
+        route_map = folium.Map(
+            location=[center_lat, center_lon],
+            zoom_start=12
+        )
 
-            # get area coordinates
-            route_points = []
+        # draw each route
+        for i, result in enumerate(results):
 
-            for area in result["path"]:
+            if result["path"] is not None:
 
-                area_row = areas_data[areas_data["area"] == area]
+                # get area coordinates
+                route_points = []
 
-                if not area_row.empty:
-                    lat = area_row.iloc[0]["lat"]
-                    lon = area_row.iloc[0]["lon"]
+                for area in result["path"]:
 
-                    route_points.append([lat, lon])
+                    area_row = areas_data[
+                        areas_data["area"].astype(str).str.strip() == area
+                    ]
 
-            # create a new layer for each route
-            if len(route_points) > 0:
+                    if not area_row.empty:
 
-                route_layer = folium.FeatureGroup(
-                    name=result["option"]
-                )
+                        lat = float(area_row.iloc[0]["lat"])
+                        lon = float(area_row.iloc[0]["lon"])
 
-                # Draw the route on the map
-                if len(route_points) > 1:
+                        route_points.append([lat, lon])
 
-                    # get the real road for each part of the trip
-                    road_points = []
+                # create a layer for each route
+                if len(route_points) > 0:
 
-                    for k in range(len(route_points) - 1):
-                        leg = get_road_points(route_points[k], route_points[k + 1])
-                        road_points.extend(leg)
+                    route_layer = folium.FeatureGroup(
+                        name=result["option"]
+                    )
 
-                    folium.PolyLine(
-                        road_points,
-                        color=route_colors[i % len(route_colors)],
-                        weight=4,
-                        opacity=0.8
-                    ).add_to(route_layer)
+                    # draw the road route
+                    if len(route_points) > 1:
 
-                # Add markers for areas
-                for j, point in enumerate(route_points):
+                        road_points = []
 
-                    if j == 0:
-                        marker_color = "green"
-                        marker_text = "Start"
+                        for k in range(len(route_points) - 1):
 
-                    elif j == len(route_points) - 1:
-                        marker_color = "red"
-                        marker_text = "Destination"
+                            leg = get_road_points(
+                                route_points[k],
+                                route_points[k + 1]
+                            )
 
-                    else:
-                        marker_color = "blue"
-                        marker_text = "Intermediate Area"
+                            # add road points
+                            if road_points and road_points[-1] == leg[0]:
+                                road_points.extend(leg[1:])
+                            else:
+                                road_points.extend(leg)
 
-                    folium.Marker(
-                        location=point,
-                        popup=f"{marker_text}: {result['path'][j]}",
-                        tooltip=result["path"][j],
-                        icon=folium.Icon(color=marker_color)
-                    ).add_to(route_layer)
+                        folium.PolyLine(
+                            road_points,
+                            color=route_colors[i % len(route_colors)],
+                            weight=4,
+                            opacity=0.8,
+                            tooltip=f"{result['option']} - {result['cost']} EGP"
+                        ).add_to(route_layer)
 
-                route_layer.add_to(route_map)
+                    # add markers
+                    for j, point in enumerate(route_points):
 
-    # Add layer control
-    folium.LayerControl().add_to(route_map)
+                        if j == 0:
+                            marker_color = "green"
+                            marker_text = "Start"
 
-    # Show the map
-    st_folium(route_map, width=900, height=550)
+                        elif j == len(route_points) - 1:
+                            marker_color = "red"
+                            marker_text = "Destination"
 
-    st.caption("The map shows straight lines between areas, not actual road directions.")
+                        else:
+                            marker_color = "blue"
+                            marker_text = "Intermediate Area"
+
+                        folium.Marker(
+                            location=point,
+                            popup=f"{marker_text}: {result['path'][j]}",
+                            tooltip=result["path"][j],
+                            icon=folium.Icon(color=marker_color)
+                        ).add_to(route_layer)
+
+                    route_layer.add_to(route_map)
+
+        # add layer control
+        folium.LayerControl().add_to(route_map)
+
+        # show the map
+        st_folium(
+            route_map,
+            width=900,
+            height=550
+        )
+
+        st.caption(
+            "Road paths are provided by OSRM when available. "
+            "If OSRM is unavailable, the map uses straight lines."
+        )
 
